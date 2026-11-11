@@ -255,11 +255,11 @@ void render_bits_window(ApexProject *project, const ApexRenderedDocument **docum
             if (bs.filter[0]) {
                 char num[16];
                 snprintf(num, sizeof(num), "0x%02x", (unsigned)g.bit);
-                bool hit = (en && strcasestr(en, bs.filter)) || strcasestr(num, bs.filter);
+                bool hit = (en && str_icontains(en, bs.filter)) || str_icontains(num, bs.filter);
                 for (size_t k = i; k < j && !hit; k++)
-                    hit =
-                        strcasestr(routine_name(doc, m.sites[k].bank, m.sites[k].call_addr).c_str(),
-                                   bs.filter) != nullptr;
+                    hit = str_icontains(
+                        routine_name(doc, m.sites[k].bank, m.sites[k].call_addr).c_str(),
+                        bs.filter);
                 if (!hit) {
                     i = j;
                     continue;
@@ -981,7 +981,7 @@ void render_timeline_window(ApexProject *project, const ApexRenderedDocument **d
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < tl.events.size(); i++) {
         const TimelineEvent &e = tl.events[i];
-        if (tl.filter[0] && !strcasestr(e.text.c_str(), tl.filter))
+        if (tl.filter[0] && !str_icontains(e.text.c_str(), tl.filter))
             continue;
         if (e.kind == 1 && tl.hide_matrix[e.matrix & 0xff])
             continue;

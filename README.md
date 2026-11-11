@@ -113,6 +113,17 @@ Notes:
 - `apeximgui` links OpenGL as `-lopengl32` on Windows.
 - `make test` expects a POSIX shell environment and tools such as `sh`, `cmp`, `grep`, `sed`, `od`, and `wc`, so run it from the MSYS2 shell, not plain `cmd.exe`.
 
+#### Cross-compiling from Linux
+
+The Windows executables can also be built on Linux with MinGW-w64 (Debian/Ubuntu: `apt install mingw-w64`):
+
+```sh
+make windows      # all tools incl. apeximgui.exe -> build-win/
+make windows-cli  # CLI tools only (no SDL2 needed)
+```
+
+Everything is linked statically, so the `.exe` files need no extra DLLs. `make windows` downloads the SDL2 MinGW development package once into `tmp/win-deps/` (needs `curl`); set `WIN_SDL2_DIR=<SDL2>/x86_64-w64-mingw32` to use an existing copy.
+
 ### macOS
 
 Use Apple Clang plus Homebrew-installed libraries.

@@ -65,7 +65,7 @@ APEXIMGUI_OBJS := $(BUILD_DIR)/apeximgui.o \
 	$(BUILD_DIR)/imgui_impl_opengl3.o \
 	$(APEXDIS_CORE_OBJS)
 
-.PHONY: all clean test apexcli
+.PHONY: all clean test apexcli windows windows-cli
 
 all: $(BUILD_DIR)/apexdis $(BUILD_DIR)/apexasm $(BUILD_DIR)/apextab $(BUILD_DIR)/apeximgui $(BUILD_DIR)/apexdmd $(BUILD_DIR)/apexini $(BUILD_DIR)/apexmatch $(BUILD_DIR)/apexcompare $(BUILD_DIR)/apexpatch $(BUILD_DIR)/apexmeta $(BUILD_DIR)/project_api_test $(BUILD_DIR)/patch_api_test $(BUILD_DIR)/apexdmd_test $(BUILD_DIR)/apexsprite_test $(BUILD_DIR)/sprite_scope_test
 
@@ -166,5 +166,39 @@ $(BUILD_DIR)/apexmeta: $(BUILD_DIR)/apexmeta.o
 test: all
 	./tests/roundtrip.sh
 
+# Cross-compile the Windows executables on Linux with MinGW-w64 into build-win/
+# (`apt install mingw-w64`).  Everything is linked statically, so the .exe
+# files need no MinGW / SDL2 DLLs.  The SDL2 MinGW development package is
+# downloaded once into $(WIN_DEPS_DIR); point WIN_SDL2_DIR at an existing
+# <SDL2>/x86_64-w64-mingw32 directory to use your own copy instead.
+WIN_HOST ?= x86_64-w64-mingw32
+WIN_BUILD_DIR ?= build-win
+WIN_DEPS_DIR ?= tmp/win-deps
+WIN_SDL2_VERSION ?= 2.30.9
+WIN_SDL2_URL ?= https://github.com/libsdl-org/SDL/releases/download/release-$(WIN_SDL2_VERSION)/SDL2-devel-$(WIN_SDL2_VERSION)-mingw.tar.gz
+WIN_SDL2_DIR ?= $(WIN_DEPS_DIR)/SDL2-$(WIN_SDL2_VERSION)/$(WIN_HOST)
+WIN_SDL2_STATIC_LIBS := -lmingw32 -mwindows -lSDL2main $(WIN_SDL2_DIR)/lib/libSDL2.a -lm -lkernel32 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lversion -luuid -ladvapi32 -lsetupapi -lshell32 -ldinput8
+# -Wno-format: MinGW's printf is C99-capable (__mingw_printf), but gcc checks
+# the format against the MS runtime and flags every %zu.  The native build
+# still reports real format errors.
+WIN_MAKE_ARGS = BUILD_DIR=$(WIN_BUILD_DIR) OS=Windows_NT \
+	CC=$(WIN_HOST)-gcc CXX=$(WIN_HOST)-g++ \
+	CFLAGS="$(CFLAGS) -Wno-format" CXXFLAGS="$(CXXFLAGS) -Wno-format" \
+	LDFLAGS="$(LDFLAGS) -static"
+
+$(WIN_SDL2_DIR)/lib/libSDL2.a:
+	mkdir -p $(WIN_DEPS_DIR)
+	curl -fsSL $(WIN_SDL2_URL) | tar -xz -C $(WIN_DEPS_DIR)
+	@test -f $@ || { echo "SDL2 MinGW package not found at $(WIN_SDL2_DIR)"; exit 1; }
+
+windows: $(WIN_SDL2_DIR)/lib/libSDL2.a
+	$(MAKE) all $(WIN_MAKE_ARGS) \
+		APEXIMGUI_SDL_CFLAGS="-I$(WIN_SDL2_DIR)/include/SDL2 -Dmain=SDL_main" \
+		APEXIMGUI_SDL_LIBS="-L$(WIN_SDL2_DIR)/lib $(WIN_SDL2_STATIC_LIBS)"
+
+# CLI tools only: no SDL2 needed.
+windows-cli:
+	$(MAKE) apexcli $(WIN_MAKE_ARGS)
+
 clean:
-	rm -rf $(BUILD_DIR) out
+	rm -rf $(BUILD_DIR) $(WIN_BUILD_DIR) out
