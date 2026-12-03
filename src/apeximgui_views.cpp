@@ -3201,6 +3201,11 @@ void render_call_graph(ApexProject *p, const ApexRenderedDocument *d, UiState *s
         csz.y = 50;
     }
     ImGui::InvisibleButton("canvas", csz);
+    /* Node hit-testing must go through the canvas item: a bare
+       IsMouseHoveringRect() ignores window occlusion, so nodes would react
+       while this tab is hidden behind another one in the same dock node, or
+       under a popup / floating window. */
+    bool canvas_hovered = ImGui::IsItemHovered();
     if (s->graph_nodes.empty()) {
         return;
     }
@@ -3241,7 +3246,7 @@ void render_call_graph(ApexProject *p, const ApexRenderedDocument *d, UiState *s
         auto &n = s->graph_nodes[i];
         ImVec2 pmin(n.pos.x - n.size.x * 0.5f, n.pos.y - n.size.y * 0.5f);
         ImVec2 pmax(n.pos.x + n.size.x * 0.5f, n.pos.y + n.size.y * 0.5f);
-        bool hov = ImGui::IsMouseHoveringRect(pmin, pmax);
+        bool hov = canvas_hovered && ImGui::IsMouseHoveringRect(pmin, pmax);
         dl->AddRectFilled(pmin, pmax,
                           hov ? IM_COL32(100, 100, 150, 255) : IM_COL32(50, 50, 80, 255), 5.0f);
         dl->AddRect(pmin, pmax,
