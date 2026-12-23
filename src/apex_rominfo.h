@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /* ── WPC ROM layout constants ───────────────────────────────────────────*/
@@ -28,7 +29,8 @@ typedef struct {
     uint8_t os_minor;
     uint32_t reset_addr;
 
-    /* Game version string ("REV. X-N...") */
+    /* Game revision as the OS prints it ("REV. L-7", "REV. 9.4H"); the offset is
+       that of the ROM byte(s) it is formatted from */
     char game_version[32];
     size_t game_version_offset;
 
@@ -420,6 +422,128 @@ static inline void apex_rominfo_find_game_id(const uint8_t *rom, size_t size, Ap
     }
 }
 
+/* ── Game version ───────────────────────────────────────────────────────*/
+static inline size_t ari_find(const uint8_t *rom, size_t from, size_t to, const uint8_t *pat,
+                              size_t n) {
+    size_t i;
+    if (to < n)
+        return (size_t)-1;
+    for (i = from; i + n <= to; i++)
+        if (rom[i] == pat[0] && memcmp(rom + i, pat, n) == 0)
+            return i;
+    return (size_t)-1;
+}
+
+/* The byte behind a system-bank pointer: `LDA [ptr]` as the OS reads it. */
+static inline int ari_sys_indirect(const uint8_t *rom, size_t size, uint16_t ptr, uint8_t *out) {
+    size_t sys = size - 32768u;
+    uint16_t q;
+    if (ptr < 0x8000u || ptr == 0xFFFFu)
+        return 0;
+    q = ari_r16(rom, sys + (ptr - 0x8000u));
+    if (q < 0x8000u)
+        return 0;
+    *out = rom[sys + (q - 0x8000u)];
+    return 1;
+}
+
+/* The revision the OS prints at power-up ("REV. L-7", "REV. LX-2", "REV. 9.4H")
+   is not stored as text: the OS formats it from a few ROM bytes, so it is
+   recovered by finding that routine.
+
+   - Older OS: `LDA $FFEF; CMPA #$D0` -- the low byte of the checksum is the
+     revision; 0xD0 and above is a prototype ("P-n", n = byte - 0xD0).
+   - Newer OS: `LDA $FFBE; LDB $FFBF` -- major and minor ("%X.%02X", a minor
+     ending in 0 prints as one digit).
+   Both may append a letter (LX-2, 9.4H, 1.2R) chosen by a byte of the game's
+   header, read through a system-bank pointer right after the routine.
+
+   Last resort is a literal "REV. X-N" string; on its own that is unreliable
+   (The Addams Family has one in its credits that is not the ROM's revision). */
+static inline void apex_rominfo_find_game_version(const uint8_t *rom, size_t size,
+                                                  ApexRomInfo *info) {
+    static const uint8_t kNew[] = {0xB6, 0xFF, 0xBE, 0xF6, 0xFF, 0xBF}; /* LDA $FFBE; LDB $FFBF */
+    static const uint8_t kOld[] = {0xB6, 0xFF, 0xEF, 0x81, 0xD0};       /* LDA $FFEF; CMPA #$D0 */
+    static const uint8_t kFmt[] = "REV. %XA.%OXB";
+    size_t i, o, end;
+    const char *sfx = "";
+    uint8_t v;
+
+    o = ari_find(rom, 0, size, kNew, sizeof(kNew));
+    if (o != (size_t)-1) {
+        uint8_t major = rom[size - 0x42u], minor = rom[size - 0x41u];
+        char tail[8] = "";
+        size_t n;
+        end = o + 0x80u < size ? o + 0x80u : size;
+        /* LDA [ptr]; ANDA #7 -- then a compare chain picking the letter */
+        for (i = o; i + 6 <= end; i++) {
+            if (rom[i] == 0xA6 && rom[i + 1] == 0x9F && rom[i + 4] == 0x84 && rom[i + 5] == 0x07) {
+                static const char *const kSfx[8] = {"", "R", "B", "H", "F", "X", "A", "G"};
+                if (ari_sys_indirect(rom, size, ari_r16(rom, i + 2), &v))
+                    sfx = kSfx[v & 7u];
+                break;
+            }
+        }
+        /* a format with literal text instead of the letter (e.g. "...%OXBB") */
+        i = ari_find(rom, 0, size, kFmt, sizeof(kFmt) - 1);
+        if (i != (size_t)-1) {
+            i += sizeof(kFmt) - 1;
+            for (n = 0; n < sizeof(tail) - 1 && i + n < size; n++) {
+                uint8_t c = rom[i + n];
+                if (c == '%' || c < 0x20u || c > 0x7Eu)
+                    break;
+                tail[n] = (char)c;
+            }
+            tail[n] = '\0';
+        }
+        if ((minor & 0x0Fu) == 0)
+            snprintf(info->game_version, sizeof(info->game_version), "REV. %X.%X%s%s", major,
+                     minor >> 4, tail, sfx);
+        else
+            snprintf(info->game_version, sizeof(info->game_version), "REV. %X.%02X%s%s", major,
+                     minor, tail, sfx);
+        info->game_version_offset = size - 0x42u;
+        return;
+    }
+
+    o = ari_find(rom, 0, size, kOld, sizeof(kOld));
+    if (o != (size_t)-1) {
+        v = rom[size - 0x11u];
+        end = o + 0x60u < size ? o + 0x60u : size;
+        /* LDA [ptr]; BITA #$10 -- then a bit-test chain picking the letter */
+        for (i = o; i + 6 <= end; i++) {
+            if (rom[i] == 0xA6 && rom[i + 1] == 0x9F && rom[i + 4] == 0x85 && rom[i + 5] == 0x10) {
+                uint8_t b;
+                if (ari_sys_indirect(rom, size, ari_r16(rom, i + 2), &b))
+                    sfx = (b & 0x10u) ? "A" : (b & 0x08u) ? "X" : (b & 0x20u) ? "G" : "";
+                break;
+            }
+        }
+        if (v >= 0xD0u)
+            snprintf(info->game_version, sizeof(info->game_version), "REV. P%s-%X", sfx,
+                     (unsigned)(v - 0xD0u));
+        else
+            snprintf(info->game_version, sizeof(info->game_version), "REV. L%s-%X", sfx, v);
+        info->game_version_offset = size - 0x11u;
+        return;
+    }
+
+    for (i = 0; i + 8 < size; i++) {
+        if (rom[i] == 'R' && rom[i + 1] == 'E' && rom[i + 2] == 'V' && rom[i + 3] == '.' &&
+            rom[i + 4] == ' ' && rom[i + 5] >= 'A' && rom[i + 5] <= 'Z' && rom[i + 6] == '-' &&
+            rom[i + 7] >= '0' && rom[i + 7] <= '9') {
+            size_t j = 0;
+            while (j < 31 && i + j < size && rom[i + j] >= 0x20 && rom[i + j] <= 0x7E) {
+                info->game_version[j] = (char)rom[i + j];
+                j++;
+            }
+            info->game_version[j] = '\0';
+            info->game_version_offset = i;
+            break;
+        }
+    }
+}
+
 /* ── Metadata reader ────────────────────────────────────────────────────*/
 static inline void apex_rominfo_compute(const uint8_t *rom, size_t size, ApexRomInfo *info) {
     size_t i;
@@ -447,20 +571,7 @@ static inline void apex_rominfo_compute(const uint8_t *rom, size_t size, ApexRom
         }
     }
 
-    for (i = 0; i + 8 < size; i++) {
-        if (rom[i] == 'R' && rom[i + 1] == 'E' && rom[i + 2] == 'V' && rom[i + 3] == '.' &&
-            rom[i + 4] == ' ' && rom[i + 5] >= 'A' && rom[i + 5] <= 'Z' && rom[i + 6] == '-' &&
-            rom[i + 7] >= '0' && rom[i + 7] <= '9') {
-            size_t j = 0;
-            while (j < 31 && i + j < size && rom[i + j] >= 0x20 && rom[i + j] <= 0x7E) {
-                info->game_version[j] = (char)rom[i + j];
-                j++;
-            }
-            info->game_version[j] = '\0';
-            info->game_version_offset = i;
-            break;
-        }
-    }
+    apex_rominfo_find_game_version(rom, size, info);
 
     apex_rominfo_find_game_id(rom, size, info);
 
